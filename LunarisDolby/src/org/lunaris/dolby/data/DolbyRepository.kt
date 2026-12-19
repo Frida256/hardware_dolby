@@ -22,7 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 class DolbyRepository(private val context: Context) : AutoCloseable {
 
     private val audioManager = context.getSystemService(AudioManager::class.java)
-    private var dolbyEffect = createDolbyEffect()
+    private val dolbyEffect: DolbyAudioEffect
+        get() = getSharedEffect()
     
     private val defaultPrefs = context.getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
     private val presetsPrefs = context.getSharedPreferences(DolbyConstants.PREF_FILE_PRESETS, Context.MODE_PRIVATE)
@@ -41,36 +42,14 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     private var cachedPresets: List<EqualizerPreset>? = null
     private val presetCacheLock = Any()
 
-    private fun createDolbyEffect(): DolbyAudioEffect {
-        return try {
-            DolbyAudioEffect(EFFECT_PRIORITY, audioSession = 0)
-        } catch (e: Exception) {
-            DolbyConstants.dlog(TAG, "Failed to create Dolby effect: ${e.message}")
-            throw e
-        }
-    }
-
     private fun checkEffect() {
-        if (isReleased) {
-            DolbyConstants.dlog(TAG, "Repository released, skipping effect check")
-            return
-        }
-        
-        try {
-            if (!dolbyEffect.hasControl()) {
-                DolbyConstants.dlog(TAG, "Lost audio effect control, recreating")
-                dolbyEffect.release()
-                dolbyEffect = createDolbyEffect()
-                restoreSavedProfileIfNeeded()
-            }
-        } catch (e: Exception) {
-            DolbyConstants.dlog(TAG, "Error checking effect: ${e.message}")
-        }
+        check(!isReleased) { "Repository has been released" }
+        check(dolbyEffect.hasControl()) { "Dolby effect control unavailable" }
     }
 
     private fun readSavedProfile(): Int? {
         return defaultPrefs.getString(DolbyConstants.PREF_PROFILE, null)
-            ?.toIntOrNull()
+            ?.toIntOrNull()?.takeIf { it in MOTO_PROFILES }
     }
 
     private fun restoreSavedProfileIfNeeded() {
@@ -83,49 +62,58 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     }
 
     private fun applyProfileSettings(profile: Int) {
-        try {
-            val prefs = getProfilePrefs(profile)
-            
-            val ieqPreset = prefs.getString(DolbyConstants.PREF_IEQ, "0")?.toIntOrNull() ?: 0
-            dolbyEffect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
-            
-            val hpVirtualizer = prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false)
-            dolbyEffect.setDapParameter(DsParam.HEADPHONE_VIRTUALIZER, hpVirtualizer, profile)
-            
-            val spkVirtualizer = prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false)
-            dolbyEffect.setDapParameter(DsParam.SPEAKER_VIRTUALIZER, spkVirtualizer, profile)
-            
-            if (stereoWideningSupported) {
-                val stereoWidening = prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32)
-                dolbyEffect.setDapParameter(DsParam.STEREO_WIDENING_AMOUNT, stereoWidening, profile)
+        val prefs = getProfilePrefs(profile)
+        // Missing preferences mean use Motorola's native tuning, not app defaults.
+        fun restore(param: DsParam, key: String, value: () -> Int) {
+            if (!prefs.contains(key)) return
+            try {
+                dolbyEffect.setDapParameter(param, value(), profile)
+            } catch (e: Exception) {
+                DolbyConstants.dlog(TAG, "Failed to restore $param: ${e.message}")
             }
-            
-            val dialogueEnabled = prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false)
-            dolbyEffect.setDapParameter(DsParam.DIALOGUE_ENHANCER_ENABLE, dialogueEnabled, profile)
-            
-            val dialogueAmount = prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6)
-            dolbyEffect.setDapParameter(DsParam.DIALOGUE_ENHANCER_AMOUNT, dialogueAmount, profile)
-            
-            val bassEnabled = prefs.getBoolean(DolbyConstants.PREF_BASS, false)
-            dolbyEffect.setDapParameter(DsParam.BASS_ENHANCER_ENABLE, bassEnabled, profile)
-            
-            if (volumeLevelerSupported) {
-                val volumeLeveler = prefs.getBoolean(DolbyConstants.PREF_VOLUME, false)
-                dolbyEffect.setDapParameter(DsParam.VOLUME_LEVELER_ENABLE, volumeLeveler, profile)
+        }
+        restore(DsParam.IEQ_PRESET, DolbyConstants.PREF_IEQ) {
+            prefs.getString(DolbyConstants.PREF_IEQ, "0")?.toIntOrNull() ?: 0
+        }
+        restore(DsParam.HEADPHONE_VIRTUALIZER, DolbyConstants.PREF_HP_VIRTUALIZER) {
+            if (prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false)) 1 else 0
+        }
+        restore(DsParam.SPEAKER_VIRTUALIZER, DolbyConstants.PREF_SPK_VIRTUALIZER) {
+            if (prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false)) 1 else 0
+        }
+        if (stereoWideningSupported) {
+            restore(DsParam.STEREO_WIDENING_AMOUNT, DolbyConstants.PREF_STEREO_WIDENING) {
+                prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32)
             }
-            
-            DolbyConstants.dlog(TAG, "Successfully restored all settings for profile $profile")
-        } catch (e: Exception) {
-            DolbyConstants.dlog(TAG, "Failed to restore profile settings: ${e.message}")
+        }
+        restore(DsParam.DIALOGUE_ENHANCER_ENABLE, DolbyConstants.PREF_DIALOGUE) {
+            if (prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false)) 1 else 0
+        }
+        restore(DsParam.DIALOGUE_ENHANCER_AMOUNT, DolbyConstants.PREF_DIALOGUE_AMOUNT) {
+            prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6).coerceIn(0, 16)
+        }
+        restore(DsParam.BASS_ENHANCER_ENABLE, DolbyConstants.PREF_BASS) {
+            if (prefs.getBoolean(DolbyConstants.PREF_BASS, false)) 1 else 0
+        }
+        if (volumeLevelerSupported) {
+            restore(DsParam.VOLUME_LEVELER_ENABLE, DolbyConstants.PREF_VOLUME) {
+                if (prefs.getBoolean(DolbyConstants.PREF_VOLUME, false)) 1 else 0
+            }
         }
     }
 
     fun applySavedState() {
-    checkEffect()
-        val enabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, false)
-        dolbyEffect.dsOn = enabled
-        if (enabled) {
-            restoreSavedProfileIfNeeded()
+        try {
+            checkEffect()
+            val enabled = if (defaultPrefs.contains(DolbyConstants.PREF_ENABLE)) {
+                defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, false)
+            } else {
+                dolbyEffect.dsOn
+            }
+            dolbyEffect.dsOn = enabled
+            if (enabled) restoreSavedProfileIfNeeded()
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "Dolby native backend not ready", e)
         }
     }
 
@@ -178,7 +166,7 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     }
 
     fun setCurrentProfile(profile: Int) {
-        if (isReleased) return
+        if (isReleased || profile !in MOTO_PROFILES) return
         
         try {
             checkEffect()
@@ -560,7 +548,7 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     }
 
     fun setDialogueEnhancerAmount(profile: Int, amount: Int) {
-        if (isReleased) return
+        if (isReleased || amount !in 0..16) return
         
         try {
             checkEffect()
@@ -897,11 +885,7 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
         if (!isReleased) {
             DolbyConstants.dlog(TAG, "Releasing repository resources")
             isReleased = true
-            try {
-                dolbyEffect.release()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error releasing effect: ${e.message}")
-            }
+            // The persistent app owns one shared effect for all repositories.
         }
     }
     
@@ -912,6 +896,21 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     companion object {
         private const val TAG = "DolbyRepository"
         private const val EFFECT_PRIORITY = 100
+        private var sharedEffect: DolbyAudioEffect? = null
+
+        @Synchronized
+        private fun getSharedEffect(): DolbyAudioEffect {
+            val current = sharedEffect
+            if (current != null && runCatching { current.hasControl() }.getOrDefault(false)) {
+                return current
+            }
+            sharedEffect = null
+            current?.let { runCatching { it.release() } }
+            return DolbyAudioEffect(EFFECT_PRIORITY, audioSession = 0).also {
+                sharedEffect = it
+            }
+        }
+
         
         private const val BASS_GAIN_MULTIPLIER = 1.4f
         private const val MID_GAIN_MULTIPLIER = 1.3f
@@ -921,21 +920,17 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .build()
 
-        val BAND_FREQUENCIES_10 = listOf(32, 64, 125, 250, 500, 1000, 2250, 5000, 10000, 19688)
-        
-        val BAND_FREQUENCIES_15 = listOf(
-            32, 47, 94, 141, 234, 469, 844, 1313, 2250, 3750, 5813, 9000, 11250, 13875, 19688
-        )
-        
         val BAND_FREQUENCIES_20 = listOf(
-            32, 47, 141, 234, 328, 469, 656, 844, 1031, 1313,
-            1688, 2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 19688
+            47, 141, 234, 328, 469, 656, 844, 1031, 1313, 1688,
+            2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 13875, 19688
         )
-        
+
         private val TEN_BAND_INDICES = listOf(0, 2, 4, 6, 8, 10, 12, 14, 16, 18)
-        
         private val FIFTEEN_BAND_INDICES = listOf(0, 1, 2, 3, 4, 5, 6, 8, 11, 12, 14, 15, 17, 18, 19)
-        
+        val BAND_FREQUENCIES_10 = TEN_BAND_INDICES.map { BAND_FREQUENCIES_20[it] }
+        val BAND_FREQUENCIES_15 = FIFTEEN_BAND_INDICES.map { BAND_FREQUENCIES_20[it] }
+        private val MOTO_PROFILES = setOf(0, 1, 2, 3, 4, 8, 9)
+
         private val BASS_CURVES = listOf(
             floatArrayOf(
                 1.00f, 1.00f, 0.95f, 0.90f, 0.80f, 0.70f, 0.55f, 0.40f, 0.25f, 0.15f,

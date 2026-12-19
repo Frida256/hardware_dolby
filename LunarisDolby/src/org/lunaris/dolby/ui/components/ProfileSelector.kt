@@ -38,13 +38,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Coffee
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -152,9 +152,10 @@ fun profileIconFor(profileValue: Int): ImageVector = when (profileValue) {
     0 -> Icons.Rounded.AutoAwesome
     1 -> Icons.Rounded.Movie
     2 -> Icons.Rounded.MusicNote
-    3 -> Icons.Rounded.SportsEsports
-    4 -> Icons.Rounded.Work
-    5 -> Icons.Rounded.Coffee
+    3 -> Icons.Rounded.Tune
+    4 -> Icons.Rounded.Headphones
+    8 -> Icons.Rounded.SportsEsports
+    9 -> Icons.Rounded.RecordVoiceOver
     else -> Icons.Rounded.Favorite
 }
 

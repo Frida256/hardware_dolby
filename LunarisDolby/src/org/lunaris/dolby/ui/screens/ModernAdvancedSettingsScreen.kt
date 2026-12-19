@@ -403,8 +403,8 @@ private fun ModernAdvancedSettingsContent(
                                     title = stringResource(R.string.dolby_dialogue_enhancer_dolby_strength),
                                     value = state.profileSettings.dialogueEnhancerAmount,
                                     onValueChange = { viewModel.setDialogueEnhancerAmount(it.roundToInt()) },
-                                    valueRange = 1f..12f,
-                                    steps = 10
+                                    valueRange = 0f..16f,
+                                    steps = 15
                                 )
                             }
                         }

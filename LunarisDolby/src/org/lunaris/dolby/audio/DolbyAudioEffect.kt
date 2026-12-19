@@ -15,7 +15,7 @@ class DolbyAudioEffect(priority: Int, audioSession: Int) : AudioEffect(
 ) {
 
     var dsOn: Boolean
-        get() = getIntParam(EFFECT_PARAM_ENABLE) == 1
+        get() = getIntParam(EFFECT_PARAM_ENABLE) != 0
         set(value) {
             setIntParam(EFFECT_PARAM_ENABLE, if (value) 1 else 0)
             enabled = value
@@ -52,6 +52,7 @@ class DolbyAudioEffect(priority: Int, audioSession: Int) : AudioEffect(
 
     fun setDapParameter(param: DsParam, values: IntArray, profile: Int = this.profile) {
         DolbyConstants.dlog(TAG, "setDapParameter: profile=$profile param=$param")
+        require(values.size == param.length) { "Invalid parameter length for $param" }
         val length = values.size
         val buf = ByteArray((length + 4) * 4)
         int32ToByteArray(EFFECT_PARAM_SET_PROFILE_PARAMETER, buf, 0)
