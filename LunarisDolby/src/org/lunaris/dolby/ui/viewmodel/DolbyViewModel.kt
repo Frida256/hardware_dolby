@@ -12,10 +12,12 @@ import org.lunaris.dolby.DolbyConstants
 import org.lunaris.dolby.data.DolbyRepository
 import org.lunaris.dolby.domain.models.*
 import org.lunaris.dolby.service.DolbyEffectService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancelChildren
 
 class DolbyViewModel(application: Application) : AndroidViewModel(application) {
@@ -28,6 +30,7 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     
     private var speakerStateJob: Job? = null
     private var profileChangeJob: Job? = null
+    private var settingsLoadJob: Job? = null
     @Volatile private var isCleared = false
 
     init {
@@ -62,47 +65,50 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadSettings() {
-        if (isCleared) {
-            DolbyConstants.dlog(TAG, "ViewModel cleared, skipping loadSettings")
-            return
-        }
-        
-        viewModelScope.launch(Dispatchers.IO) {
+        // Serialize refresh requests on Main and discard obsolete snapshots.
+        viewModelScope.launch {
+            if (isCleared) return@launch
+            settingsLoadJob?.cancel()
+            settingsLoadJob = coroutineContext[Job]
+
             try {
-                val enabled = repository.getDolbyEnabled()
-                val profile = repository.getCurrentProfile()
-                val bandMode = repository.getBandMode()
-                
-                val settings = DolbySettings(
-                    enabled = enabled,
-                    currentProfile = profile,
-                    bassEnhancerEnabled = repository.getBassEnhancerEnabled(profile),
-                    volumeLevelerEnabled = repository.getVolumeLevelerEnabled(profile),
-                    bandMode = bandMode
-                )
-                
-                val profileSettings = ProfileSettings(
-                    profile = profile,
-                    ieqPreset = repository.getIeqPreset(profile),
-                    headphoneVirtualizerEnabled = repository.getHeadphoneVirtualizerEnabled(profile),
-                    speakerVirtualizerEnabled = repository.getSpeakerVirtualizerEnabled(profile),
-                    stereoWideningAmount = repository.getStereoWideningAmount(profile),
-                    dialogueEnhancerEnabled = repository.getDialogueEnhancerEnabled(profile),
-                    dialogueEnhancerAmount = repository.getDialogueEnhancerAmount(profile),
-                    bassLevel = repository.getBassLevel(profile),
-                    midLevel = repository.getMidLevel(profile),
-                    trebleLevel = repository.getTrebleLevel(profile),
-                    bassCurve = repository.getBassCurve(profile)
-                )
-                
-                if (!isCleared) {
-                    _uiState.value = DolbyUiState.Success(
+                val state = withContext(Dispatchers.IO) {
+                    val enabled = repository.getDolbyEnabled()
+                    val profile = repository.getCurrentProfile()
+                    val bandMode = repository.getBandMode()
+
+                    val settings = DolbySettings(
+                        enabled = enabled,
+                        currentProfile = profile,
+                        bassEnhancerEnabled = repository.getBassEnhancerEnabled(profile),
+                        volumeLevelerEnabled = repository.getVolumeLevelerEnabled(profile),
+                        bandMode = bandMode
+                    )
+
+                    val profileSettings = ProfileSettings(
+                        profile = profile,
+                        ieqPreset = repository.getIeqPreset(profile),
+                        headphoneVirtualizerEnabled = repository.getHeadphoneVirtualizerEnabled(profile),
+                        speakerVirtualizerEnabled = repository.getSpeakerVirtualizerEnabled(profile),
+                        stereoWideningAmount = repository.getStereoWideningAmount(profile),
+                        dialogueEnhancerEnabled = repository.getDialogueEnhancerEnabled(profile),
+                        dialogueEnhancerAmount = repository.getDialogueEnhancerAmount(profile),
+                        bassLevel = repository.getBassLevel(profile),
+                        midLevel = repository.getMidLevel(profile),
+                        trebleLevel = repository.getTrebleLevel(profile),
+                        bassCurve = repository.getBassCurve(profile)
+                    )
+
+                    DolbyUiState.Success(
                         settings = settings,
                         profileSettings = profileSettings,
                         currentPresetName = repository.getPresetName(profile),
                         isOnSpeaker = repository.isOnSpeaker.value
                     )
                 }
+                if (!isCleared) _uiState.value = state
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!isCleared) {
                     DolbyConstants.dlog(TAG, "Error loading settings: ${e.message}")
@@ -132,6 +138,8 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.setCurrentProfile(profile)
+                // Refresh even when StateFlow suppresses an identical value.
+                loadSettings()
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error setting profile: ${e.message}")
             }

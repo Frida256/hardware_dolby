@@ -31,7 +31,7 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     private val _isOnSpeaker = MutableStateFlow(checkIsOnSpeaker())
     val isOnSpeaker: StateFlow<Boolean> = _isOnSpeaker.asStateFlow()
     
-    private val _currentProfile = MutableStateFlow(0)
+    private val _currentProfile = MutableStateFlow(readSavedProfile() ?: 0)
     val currentProfile: StateFlow<Int> = _currentProfile.asStateFlow()
 
     val stereoWideningSupported = context.resources.getBoolean(R.bool.dolby_stereo_widening_supported)
@@ -111,7 +111,9 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
                 dolbyEffect.dsOn
             }
             dolbyEffect.dsOn = enabled
-            if (enabled) restoreSavedProfileIfNeeded()
+            if (enabled) synchronized(profileLock) {
+                restoreSavedProfileIfNeeded()
+            }
         } catch (e: Exception) {
             android.util.Log.e(TAG, "Dolby native backend not ready", e)
         }
@@ -154,19 +156,19 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
         }
     }
 
-    fun getCurrentProfile(): Int {
-        return try {
+    fun getCurrentProfile(): Int = synchronized(profileLock) {
+        try {
             checkEffect()
             restoreSavedProfileIfNeeded()
-            dolbyEffect.profile
+            dolbyEffect.profile.also { _currentProfile.value = it }
         } catch (e: Exception) {
             DolbyConstants.dlog(TAG, "Error getting current profile: ${e.message}")
-            0
+            readSavedProfile() ?: _currentProfile.value
         }
     }
 
-    fun setCurrentProfile(profile: Int) {
-        if (isReleased || profile !in MOTO_PROFILES) return
+    fun setCurrentProfile(profile: Int) = synchronized(profileLock) {
+        if (isReleased || profile !in MOTO_PROFILES) return@synchronized
         
         try {
             checkEffect()
@@ -896,6 +898,8 @@ class DolbyRepository(private val context: Context) : AutoCloseable {
     companion object {
         private const val TAG = "DolbyRepository"
         private const val EFFECT_PRIORITY = 100
+        // Profile restoration must not race with a user-initiated profile change.
+        private val profileLock = Any()
         private var sharedEffect: DolbyAudioEffect? = null
 
         @Synchronized
